@@ -43,6 +43,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: HECATE-DockAudioSwitch
@@ -53,7 +55,21 @@ jobs:
           cd pkg
           zip -r "../HECATE-DockAudioSwitch-${{ github.ref_name }}.zip" .
 
+      - name: Release notes from CHANGELOG
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            /^## / { capture = ($2 == v) }
+            capture { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "no CHANGELOG section for $version, falling back to the whole file" >&2
+            cp CHANGELOG.md notes.md
+          fi
+          cat notes.md
+
       - uses: softprops/action-gh-release@v2
         with:
           files: HECATE-DockAudioSwitch-${{ github.ref_name }}.zip
-          generate_release_notes: true
+          body_path: notes.md
+          generate_release_notes: false

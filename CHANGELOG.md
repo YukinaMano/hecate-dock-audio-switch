@@ -1,56 +1,70 @@
-# Changelog
+# 更新日志
+
+本文件按版本倒序记录变更。每个版本以 `## x.y.z` 单独成段，发布时 CI 会取出对应段落
+直接作为 GitHub Release 的说明，所以段落之间不要混排。
 
 ## 0.1.3
 
-- fix: decode the dock's reduced status record (`00 64 01` = on base, `00 64 02` = in use). Right
-  after a cold boot the dock has no full headset telemetry and answers with this record only; it
-  used to be discarded, so the first pickup after a boot did nothing until the headset had been
-  put back on the base once.
-- change: ship the daemon as a PowerShell script that compiles the C# in memory instead of a
-  compiled .exe. Windows 11 Smart App Control blocks unsigned executables with no reputation and
-  is enabled by default on clean installs, which made the released .exe unlaunchable.
-- change: single instance is now enforced with a lock file (a `Global\` mutex needs privileges an
-  ordinary user may not hold, and a silently failing mutex started two daemons).
-- change: start through `wscript.exe` + `G5DockSwitch.vbs` so the console never flashes at logon.
-- change: the installer creates the two Start Menu hotkeys itself (Ctrl+Alt+1 headset,
-  Ctrl+Alt+2 speakers) as silent `.vbs` shims.
-- build: `build.ps1` no longer invokes csc; it compiles the source with Add-Type to validate it and
-  syntax-checks every script. CI packages the sources instead of a binary.
+修复
+
+- 开机后第一次拿起耳机不切换，必须"拿起-放下-再拿起"才行。原因是底座在冷启动后还没有耳机的
+  完整遥测，此时对查询的回复是一条**精简记录**：`00 64 01 00 00 00` 表示在座、
+  `00 64 02 00 00 00` 表示使用中。旧版本把这类记录整条当成无效数据丢弃，所以第一次拿起时
+  底座明明已经报出"使用中"，工具却毫无动作；等你把耳机放回底座一次、底座建立完整遥测之后，
+  才改回详细载荷（`01 64 00 ...` / 全零），那时才恢复正常。
+
+变更
+
+- 守护进程从编译好的 exe 改为**脚本形态**：`G5DockSwitch.ps1` 在启动时用 `Add-Type` 把 C# 编译进
+  内存，不产生任何落盘的可执行文件。原因见 README 的 Q14 —— Windows 11 的「智能应用控制」
+  （Smart App Control，干净安装默认开启）会拦截所有无签名、无云端信誉记录的新 exe，
+  发布出去的 exe 在全新系统上会直接无法启动。
+- 单实例改用文件锁。原来的 `Global\` 命名互斥体需要普通交互用户不一定持有的权限，
+  一旦创建失败是静默的，会同时跑起两个守护进程。
+- 启动方式改为 `wscript.exe` 拉起 `G5DockSwitch.vbs`，登录时**控制台不再闪一下**。
+- 安装脚本自动创建两个开始菜单快捷键（Ctrl+Alt+1 切耳机、Ctrl+Alt+2 切外放），
+  通过 `switch.vbs` 静默写入 `override.txt`，不弹任何窗口。
+- 构建流程：`build.ps1` 不再调用 csc，改为用 `Add-Type` 验证源码能否编译并检查所有脚本语法；
+  CI 打包源码目录而不是二进制。
 
 ## 0.1.2
 
-- fix: poll the dock once a second instead of waiting for pushes. Pushes stop after a cold boot
-  (the dongle stays silent until the host asks), so the passive listener from 0.1.1 went blind and
-  never recovered — not even after a reboot.
-- fix: open the HID handle for read+write. The query is an output report; a read-only handle silently
-  failed to send it, which is why 0.1.1's watchdog kept reopening a handle that could never work.
-- fix: bound the query write at 1.5 s and reopen the handle when it blocks (the channel sometimes
-  stalls); a blocked write used to hang the loop.
-- docs: rewrite the "never poll" advice in both READMEs and docs/protocol.md — it was wrong.
-  Add pitfalls 5 (read+write handle) and 6 (the occasional 00 64 01 record is ignored).
+修复
+
+- 改为**每秒向底座查询一次**，不再等待主动推送。实测底座在完全断电（关机再开机）后会停止推送，
+  纯监听的版本因此彻底收不到数据，而且重开句柄也救不回来。
+- 句柄改为**读写权限**打开。查询本身是一次 output report，只读句柄根本发不出去，
+  而且失败是静默的 —— 这正是 0.1.1 的看门狗每 120 秒勤恳重开、却始终拿不到数据的原因。
+- 写操作加 1.5 秒超时，超时就重开句柄，避免通道卡死时把主循环阻塞住。
+
+文档
+
+- 纠正两份 README 与 `docs/protocol.md` 里"**不要主动查询**"的错误结论。
+- 补充两条坑：查询需要读写句柄；偶尔出现的 `00 64 01` 记录不能一律丢弃（0.1.3 才彻底修正）。
 
 ## 0.1.1
 
-- fix: reopen the HID handle when no frame arrived for 120 s (covers a handle opened before the dock finished
-  enumerating during logon, which otherwise stayed deaf forever)
-- fix: delay the first open by 5 s after startup for the same reason
-- add: warn in the log when the Edifier driver (HECATE.exe) is running, because it consumes the same HID input
-  queue and silently disables auto-switching
-- docs: document the driver conflict and the reboot failure mode in both READMEs
+修复
+
+- 连续 120 秒收不到任何帧就重开 HID 句柄。登录时如果句柄在底座完成枚举之前就被打开，
+  它会一直是"哑"的：不报错、进程健康，但永远收不到数据。
+- 启动后延迟 5 秒再打开设备（事后证明单独无效，真正起作用的是上面的重开机制）。
+
+新增
+
+- 检测到漫步者驱动（`HECATE.exe`）运行时在日志里告警 —— 它和本工具会争抢底座同一份
+  HID 数据流，谁先读走归谁，驱动开着时自动切换会失效。
+
+文档
+
+- 两份 README 补充驱动冲突警告与 FAQ Q12/Q13。
 
 ## 0.1.0
 
-- Passive HID listener on the dock control interface (no polling)
-- Switch playback device by hiding/showing the headset audio endpoint
-- Auto-discovery of the HID interface path and the audio endpoint (nothing machine specific is hardcoded)
-- Per-second enforcement so Windows cannot silently move the default device away
-- Manual override: `G5DockSwitch.exe headset|external`
-- Diagnostics: `--probe` and `--capture`
-- Headless WinExe build (no console window at logon)
+首个可用版本。
 
-### Compliance
-
-- No vendor binaries, no decompiled code, no firmware included
-- Uses only public Windows APIs (`IPolicyConfig`, `IMMDeviceEnumerator`)
-- Full rollback via `uninstall.ps1`; no PnP or driver state is modified
-- Take-down friendly: the project will adapt or remove itself if the vendor objects
+- 通过底座 HID 控制通道（`MI_04 & Col03`）读取耳机状态：拿起 = 使用中，放回 = 在座。
+- 用 `IPolicyConfig` 隐藏/显示耳机音频端点并设置三种角色的默认设备，不需要管理员权限，
+  不改动任何 PnP 设备。
+- 登录自动启动，常驻无窗口；每秒幂等校准一次，手动覆盖文件 `override.txt` 优先，直到下一次收放底座。
+- 设备路径与音频端点全部运行时自动发现，不依赖官方驱动。
