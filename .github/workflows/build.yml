@@ -1,4 +1,4 @@
-﻿name: build
+name: build
 
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile
+      - name: Validate sources
         shell: pwsh
         run: ./build.ps1
 
@@ -19,17 +19,21 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pkg | Out-Null
-          Copy-Item dist/G5DockSwitch.exe   pkg/
-          Copy-Item install.ps1             pkg/
-          Copy-Item uninstall.ps1           pkg/
-          Copy-Item config.ini.example      pkg/
-          Copy-Item README.md               pkg/
-          Copy-Item README.en.md            pkg/
-          Copy-Item LICENSE                 pkg/
+          Copy-Item src/G5DockSwitch.cs    pkg/
+          Copy-Item src/G5DockSwitch.ps1   pkg/
+          Copy-Item src/G5DockSwitch.vbs   pkg/
+          Copy-Item src/switch.vbs         pkg/
+          Copy-Item src/switch.ps1         pkg/
+          Copy-Item install.ps1            pkg/
+          Copy-Item uninstall.ps1          pkg/
+          Copy-Item config.ini.example     pkg/
+          Copy-Item README.md              pkg/
+          Copy-Item README.en.md           pkg/
+          Copy-Item LICENSE                pkg/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: G5DockSwitch
+          name: HECATE-DockAudioSwitch
           path: pkg/
 
   release:
@@ -41,7 +45,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: G5DockSwitch
+          name: HECATE-DockAudioSwitch
           path: pkg
 
       - name: Zip the package
@@ -53,4 +57,3 @@ jobs:
         with:
           files: HECATE-DockAudioSwitch-${{ github.ref_name }}.zip
           generate_release_notes: true
-

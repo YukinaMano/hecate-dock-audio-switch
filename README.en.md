@@ -246,6 +246,26 @@ manually, it takes over. The tool logs this explicitly:
 warn: Edifier driver (HECATE.exe) is running - it consumes the dock HID reports, auto-switch is inactive until it is closed
 ```
 
+**Q14: Why a script instead of an .exe?**
+
+A: Windows 11 Smart App Control blocks every newly built unsigned executable that has no
+reputation in the cloud, and it is on by default on a clean install. Double-clicking such a tool
+just gives "This file has been blocked by an application control policy"; the event log says:
+
+```
+Code Integrity: ...did not meet the Enterprise signing level requirements
+```
+
+PowerShell scripts are not blocked, so the daemon is a `.ps1` that compiles the C# into memory with
+`Add-Type` at startup. Nothing is written to disk, so Smart App Control leaves it alone. The cost is
+about one second of compilation per logon.
+
+**Q15: The first pickup after a boot does not switch; I have to pick up, put down, pick up again.**
+
+A: Fixed in v0.1.3. Right after a cold boot the dock has no full headset telemetry yet and answers
+queries with a reduced record: `00 64 01 00 00 00` means on base, `00 64 02 00 00 00` means in use.
+Older versions discarded those as invalid, so the first pickup did nothing; once you put the headset
+down the dock switches back to the detailed payloads (`01 64 00 ...` / all zeros) and everything works.
 **Q13: Auto-switch stops working after a reboot.**
 
 A: Versions before v0.1.1 had this defect: if the handle was opened before the dock finished enumerating, it

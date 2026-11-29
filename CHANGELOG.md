@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3
+
+- fix: decode the dock's reduced status record (`00 64 01` = on base, `00 64 02` = in use). Right
+  after a cold boot the dock has no full headset telemetry and answers with this record only; it
+  used to be discarded, so the first pickup after a boot did nothing until the headset had been
+  put back on the base once.
+- change: ship the daemon as a PowerShell script that compiles the C# in memory instead of a
+  compiled .exe. Windows 11 Smart App Control blocks unsigned executables with no reputation and
+  is enabled by default on clean installs, which made the released .exe unlaunchable.
+- change: single instance is now enforced with a lock file (a `Global\` mutex needs privileges an
+  ordinary user may not hold, and a silently failing mutex started two daemons).
+- change: start through `wscript.exe` + `G5DockSwitch.vbs` so the console never flashes at logon.
+- change: the installer creates the two Start Menu hotkeys itself (Ctrl+Alt+1 headset,
+  Ctrl+Alt+2 speakers) as silent `.vbs` shims.
+- build: `build.ps1` no longer invokes csc; it compiles the source with Add-Type to validate it and
+  syntax-checks every script. CI packages the sources instead of a binary.
+
 ## 0.1.2
 
 - fix: poll the dock once a second instead of waiting for pushes. Pushes stop after a cold boot

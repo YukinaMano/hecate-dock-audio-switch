@@ -18,7 +18,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-internal static class Program
+public static class Program
 {
     // ---- defaults, may be overridden by config.ini next to the exe ----
     static string CfgVid   = "35BB";
@@ -51,9 +51,16 @@ internal static class Program
 
     // ------------------------------------------------------------------ lifecycle
 
-    static void Main(string[] args)
+    public static void Main(string[] args)
     {
-        Dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        // When the code is hosted by PowerShell (Add-Type) the assembly has no on-disk location,
+        // so the launcher passes the working directory in G5DOCK_HOME.
+        Dir = Environment.GetEnvironmentVariable("G5DOCK_HOME");
+        if (string.IsNullOrEmpty(Dir))
+        {
+            try { Dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); } catch { }
+            if (string.IsNullOrEmpty(Dir)) Dir = Directory.GetCurrentDirectory();
+        }
         LogPath      = Path.Combine(Dir, "g5-switch.log");
         StatePath    = Path.Combine(Dir, "last-state.txt");
         PrevPath     = Path.Combine(Dir, "last-default.txt");
@@ -357,12 +364,18 @@ internal static class Program
     // 0x0A frame, payload bytes 5..10:
     //     in use   : 01 64 00 01 01 09
     //     on base  : 00 00 00 00 00 00   (headset is powered down, no telemetry)
+    //     reduced  : 00 64 01 00 00 00  = on base
+    //                00 64 02 00 00 00  = in use
     // 0x03 frame, byte 4: EF = in use, 01 = on base
+    //
+    // The reduced record shows up right after a cold boot, before the dock has full headset
+    // telemetry: it only starts reporting the detailed payloads once the headset has been
+    // physically put back on the base at least once. Dropping it made the first pickup after a
+    // boot do nothing — the dock said "in use" and the tool never reacted.
     //
     // The dock answers a 0x0A output report with one status frame holding the real current state,
     // so the tool polls instead of waiting for pushes: pushes stop after a cold boot (the dongle's
     // report channel stays silent until the host asks), which made a passive listener go blind.
-    // A 0x0A answer of 00 64 01 00 00 00 appears occasionally and is ignored by Decode.
 
     static string Decode(byte[] f)
     {
@@ -375,6 +388,11 @@ internal static class Program
             for (int j = 5; j <= 10; j++) if (f[j] != 0) { nz = true; break; }
             if (!nz) return "docked";
             if (f[5] != 0) return "inuse";
+            if (f[6] == 0x64)
+            {
+                if (f[7] == 0x01) return "docked";
+                if (f[7] == 0x02) return "inuse";
+            }
             return null;
         }
         if (f[3] == 0x03 && f.Length >= 6)
