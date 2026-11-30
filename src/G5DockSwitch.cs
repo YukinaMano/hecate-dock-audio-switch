@@ -39,10 +39,13 @@ public static class Program
 
     const int IdleReopenSec   = 120;   // reopen the handle if nothing arrives for this long (covers a stale handle opened during logon)
     const int DriverCheckSec  = 15;
+    const int ConfirmReads    = 2;    // a state must be read twice in a row before it is applied
 
     static DateTime lastFrameUtc = DateTime.UtcNow;
     static DateTime lastDriverCheck = DateTime.MinValue;
     static bool driverRunning = false;
+    static string pendingState = "";
+    static int pendingCount = 0;
 
     static string applied = "";
     static string curState = "";
@@ -325,15 +328,23 @@ public static class Program
                     }
                     if (st != null)
                     {
-                        if (st != curState)
+                        // require two consecutive identical reads: the dock occasionally emits a
+                        // single transitional frame (for example 01 64 01 right after docking) and
+                        // acting on it steals the audio device for a second
+                        if (st == pendingState) pendingCount++;
+                        else { pendingState = st; pendingCount = 1; }
+
+                        if (pendingCount >= ConfirmReads && st != applied)
                         {
                             if (File.Exists(OverridePath))
                             {
                                 try { File.Delete(OverridePath); Log("override cleared by dock event"); } catch { }
                             }
                             curState = st;
+                            applied = st;
+                            Log("state: " + st);
+                            ApplyState(st, false);
                         }
-                        if (st != applied) { applied = st; Log("state: " + st); ApplyState(st, false); }
                     }
                 }
 
@@ -368,10 +379,11 @@ public static class Program
     //                00 64 02 00 00 00  = in use
     // 0x03 frame, byte 4: EF = in use, 01 = on base
     //
-    // The reduced record shows up right after a cold boot, before the dock has full headset
-    // telemetry: it only starts reporting the detailed payloads once the headset has been
-    // physically put back on the base at least once. Dropping it made the first pickup after a
-    // boot do nothing — the dock said "in use" and the tool never reacted.
+    // The reduced record shows up while the headset sits on the base, before the dock has full
+    // headset telemetry. The dock alternates between 00 64 01 and 00 64 02; both mean "on base",
+    // and a real pickup is always announced with the detailed payloads. An earlier build mapped
+    // 00 64 02 to "in use", which stole the audio device while the headset was docked and made the
+    // speakers go silent.
     //
     // The dock answers a 0x0A output report with one status frame holding the real current state,
     // so the tool polls instead of waiting for pushes: pushes stop after a cold boot (the dongle's
@@ -390,8 +402,13 @@ public static class Program
             if (f[5] != 0) return "inuse";
             if (f[6] == 0x64)
             {
-                if (f[7] == 0x01) return "docked";
-                if (f[7] == 0x02) return "inuse";
+                // Reduced record while the headset sits on the base. The dock alternates between
+                // 00 64 01 and 00 64 02 (a charging tick); neither means "in use" - a real pickup
+                // always switches to the detailed payloads. Treating 00 64 02 as "in use" made the
+                // tool grab the audio device while the headset was docked, so the speakers went
+                // silent. Bias to "docked" on purpose: a wrong "docked" only means audio stays on
+                // the speakers, a wrong "in use" means silence.
+                return "docked";
             }
             return null;
         }

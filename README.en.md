@@ -262,10 +262,17 @@ about one second of compilation per logon.
 
 **Q15: The first pickup after a boot does not switch; I have to pick up, put down, pick up again.**
 
-A: Fixed in v0.1.3. Right after a cold boot the dock has no full headset telemetry yet and answers
-queries with a reduced record: `00 64 01 00 00 00` means on base, `00 64 02 00 00 00` means in use.
-Older versions discarded those as invalid, so the first pickup did nothing; once you put the headset
-down the dock switches back to the detailed payloads (`01 64 00 ...` / all zeros) and everything works.
+A: Fixed in v0.1.3. While the dock has no full headset telemetry it answers with a reduced record such
+as `00 64 01 00 00 00`, which only means "not in use". Older versions discarded it, leaving the tool
+without a state during the first minutes after boot.
+
+Rule as of v0.1.4: **the whole reduced family means "on base"**, including both `00 64 01` and
+`00 64 02` - they alternate while the headset just sits there (a charging tick) and neither means
+"in use". A real pickup always switches to the detailed payloads (`01 64 00 ...`).
+
+> Caution: 0.1.3 mapped `00 64 02` to "in use", which stole the audio device while the headset was
+> docked and silenced the speakers. Corrected in 0.1.4; the 0.1.3 release notes on GitHub contain
+> that wrong claim.
 **Q13: Auto-switch stops working after a reboot.**
 
 A: Versions before v0.1.1 had this defect: if the handle was opened before the dock finished enumerating, it
