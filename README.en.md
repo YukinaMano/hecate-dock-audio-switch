@@ -12,6 +12,11 @@ So I built a small background tool that does it for me. Once installed:
 | Lift the headset off the base | Voice prompt "power on, 2.4G connected" | Audio switches to the headset |
 | Put it back on the base | Voice prompt "power off" | Audio switches back to the previous speakers |
 
+**Playback and recording switch together**: picking the headset up moves both to it; putting it
+back returns playback to the speakers and recording to the local microphone. Switching playback
+only would leave Windows recording from a powered-off headset microphone while a perfectly good
+local microphone sat unused.
+
 No driver to install, no window, starts automatically at logon.
 
 > **Do not keep the Edifier driver (HECATE.exe) open.** The driver and this tool compete for the same HID
@@ -246,6 +251,15 @@ manually, it takes over. The tool logs this explicitly:
 warn: Edifier driver (HECATE.exe) is running - it consumes the dock HID reports, auto-switch is inactive until it is closed
 ```
 
+**Q16: Why does it switch the microphone too?**
+
+A: Windows does not move the default recording device back when the headset powers off. After the
+headset is docked the system keeps recording from that powered-off microphone, so every app that
+needs input (meetings, dictation, capture) gets silence while a working local microphone is ignored.
+
+The tool therefore treats playback and recording the same way: both follow the headset, and both
+fall back when it is docked - playback to the previous speakers, recording to the previous
+microphone (or the first available one).
 **Q14: Why a script instead of an .exe?**
 
 A: Windows 11 Smart App Control blocks every newly built unsigned executable that has no

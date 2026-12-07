@@ -28,14 +28,20 @@ public static class Program
 
     const string HidClassKey = @"SYSTEM\CurrentControlSet\Control\DeviceClasses\{4d1e55b2-f16f-11cf-88cb-001111000030}";
     const string RenderKey   = @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
+    const string CaptureKey  = @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
+    // capture endpoints are addressed with a different prefix than render endpoints:
+    //   render  {0.0.0.00000000}.{guid}   capture {0.0.1.00000000}.{guid}
+    const string CaptureIdPrefix = "{0.0.1.00000000}.";
     const string DescPropId  = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
 
     static string Dir = "";
-    static string LogPath = "", StatePath = "", PrevPath = "", OverridePath = "", OutPath = "";
+    static string LogPath = "", StatePath = "", PrevPath = "", MicPrevPath = "", OverridePath = "", OutPath = "";
 
     static string hidPath = "";
     static string hsId = "";      // {0.0.0.00000000}.{guid}
     static string hsGuid = "";    // {guid}
+    static string micId = "";     // the headset microphone, same discovery rule as the speakers
+    static string micGuid = "";
 
     const int IdleReopenSec   = 120;   // reopen the handle if nothing arrives for this long (covers a stale handle opened during logon)
     const int DriverCheckSec  = 15;
@@ -51,6 +57,7 @@ public static class Program
     static string curState = "";
     static string lastHex = "";
     static string prevDefault = "";
+    static string prevMic = "";
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -67,11 +74,13 @@ public static class Program
         LogPath      = Path.Combine(Dir, "g5-switch.log");
         StatePath    = Path.Combine(Dir, "last-state.txt");
         PrevPath     = Path.Combine(Dir, "last-default.txt");
+        MicPrevPath  = Path.Combine(Dir, "last-mic.txt");
         OverridePath = Path.Combine(Dir, "override.txt");
         OutPath      = Path.Combine(Dir, "probe.txt");
 
         LoadConfig();
         try { if (File.Exists(PrevPath)) prevDefault = File.ReadAllText(PrevPath).Trim(); } catch { }
+        try { if (File.Exists(MicPrevPath)) prevMic = File.ReadAllText(MicPrevPath).Trim(); } catch { }
 
         string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "";
 
@@ -132,6 +141,12 @@ public static class Program
             string id = FindEndpoint(out g);
             if (id != null) { hsId = id; hsGuid = g; }
         }
+        if (micId.Length == 0)
+        {
+            string g;
+            string id = FindCaptureEndpoint(out g);
+            if (id != null) { micId = id; micGuid = g; }
+        }
     }
 
     static string FindHidPath()
@@ -182,7 +197,7 @@ public static class Program
                         if (desc == null) continue;
                         if (!desc.StartsWith(CfgDesc, StringComparison.OrdinalIgnoreCase)) continue;
                         guid = sub;
-                        return "{0.0.0.00000000}." + sub;
+                        return CaptureIdPrefix + sub;
                     }
                 }
             }
@@ -241,6 +256,7 @@ public static class Program
         Resolve();
         if (hidPath.Length == 0) Log("warn: dock HID interface not found yet");
         if (hsId.Length == 0) Log("warn: headset audio endpoint not found yet");
+        if (micId.Length == 0) Log("warn: headset microphone not found yet");
 
         try { if (File.Exists(StatePath)) applied = File.ReadAllText(StatePath).Trim(); } catch { }
         if (applied == "docked" || applied == "inuse")
@@ -421,6 +437,98 @@ public static class Program
         return null;
     }
 
+    // ------------------------------------------------------------ capture endpoints
+
+    static string FindCaptureEndpoint(out string guid)
+    {
+        guid = null;
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var root = baseKey.OpenSubKey(CaptureKey))
+            {
+                if (root == null) return null;
+                foreach (string sub in root.GetSubKeyNames())
+                {
+                    using (var props = root.OpenSubKey(sub + "\\Properties"))
+                    {
+                        if (props == null) continue;
+                        string desc = props.GetValue(DescPropId) as string;
+                        if (desc == null || !desc.StartsWith(CfgDesc, StringComparison.OrdinalIgnoreCase)) continue;
+                        guid = sub;
+                        return CaptureIdPrefix + sub;
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static int CaptureStateByGuid(string guid)
+    {
+        if (string.IsNullOrEmpty(guid)) return -1;
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var k = baseKey.OpenSubKey(CaptureKey + "\\" + guid))
+            {
+                if (k == null) return -1;
+                object v = k.GetValue("DeviceState");
+                return v == null ? -1 : Convert.ToInt32(v);
+            }
+        }
+        catch { return -1; }
+    }
+
+    static int MicDeviceState()
+    {
+        return CaptureStateByGuid(micGuid);
+    }
+
+    static string GuidOfId(string id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        int i = id.IndexOf("}.");
+        return i < 0 ? null : id.Substring(i + 2);
+    }
+
+    static string FirstOtherActiveCapture()
+    {
+        // prefer whatever was the default microphone before the headset took over
+        string pref = GuidOfId(prevMic);
+        if (pref != null && pref != micGuid && CaptureStateByGuid(pref) == 1) return CaptureIdPrefix + pref;
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var root = baseKey.OpenSubKey(CaptureKey))
+            {
+                if (root == null) return null;
+                foreach (string sub in root.GetSubKeyNames())
+                {
+                    if (sub == micGuid) continue;
+                    if (CaptureStateByGuid(sub) != 1) continue;
+                    return CaptureIdPrefix + sub;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static string DefaultMicId()
+    {
+        try
+        {
+            var en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+            IMMDevice dev;
+            if (en.GetDefaultAudioEndpoint(1, 0, out dev) != 0 || dev == null) return null;
+            string id;
+            dev.GetId(out id);
+            return id;
+        }
+        catch { return null; }
+    }
     // ------------------------------------------------------------------ audio
 
     static void ApplyState(string st, bool manual)
@@ -440,6 +548,20 @@ public static class Program
             Thread.Sleep(250);
             SetDefault(hsId);
             Log(tag + "audio: HEADSET (Show hr=" + hr + ")");
+
+            if (micId.Length > 0)
+            {
+                string curMic = DefaultMicId();
+                if (curMic != null && curMic != micId)
+                {
+                    prevMic = curMic;
+                    try { File.WriteAllText(MicPrevPath, curMic, Encoding.ASCII); } catch { }
+                }
+                Show(micId);
+                Thread.Sleep(150);
+                SetDefault(micId);
+                Log(tag + "mic  : HEADSET");
+            }
         }
         else
         {
@@ -449,6 +571,21 @@ public static class Program
             if (string.IsNullOrEmpty(target) || target == hsId) target = FirstOtherActive();
             if (target != null) SetDefault(target);
             Log(tag + "audio: EXTERNAL (Hide hr=" + hr + " -> " + (target ?? "none") + ")");
+
+            if (micId.Length > 0)
+            {
+                Hide(micId);
+                Thread.Sleep(150);
+                string micTarget = prevMic;
+                if (string.IsNullOrEmpty(micTarget) || micTarget == micId) micTarget = FirstOtherActiveCapture();
+                if (micTarget != null)
+                {
+                    SetDefault(micTarget);
+                    prevMic = micTarget;
+                    try { File.WriteAllText(MicPrevPath, micTarget, Encoding.ASCII); } catch { }
+                }
+                Log(tag + "mic  : LOCAL (" + (micTarget ?? "none") + ")");
+            }
         }
 
         try { File.WriteAllText(StatePath, st, Encoding.ASCII); } catch { }
@@ -491,6 +628,35 @@ public static class Program
                 if (target != null) { SetDefault(target); Log("enforce: default -> external"); }
             }
         }
+
+        // the microphone follows the same rule; without this a docked headset keeps the recording
+        // device and the local microphone is never used
+        if (micId.Length > 0)
+        {
+            int micState = MicDeviceState();
+            string curMic = DefaultMicId();
+
+            if (st == "inuse")
+            {
+                if (micState != 1) { Show(micId); Thread.Sleep(150); curMic = DefaultMicId(); }
+                if (curMic != micId)
+                {
+                    if (curMic != null) { prevMic = curMic; try { File.WriteAllText(MicPrevPath, curMic, Encoding.ASCII); } catch { } }
+                    SetDefault(micId);
+                    Log("enforce: default mic -> headset");
+                }
+            }
+            else
+            {
+                if (micState == 1) { Hide(micId); Thread.Sleep(150); curMic = DefaultMicId(); }
+                if (curMic == micId || string.IsNullOrEmpty(curMic))
+                {
+                    string target = prevMic;
+                    if (string.IsNullOrEmpty(target) || target == micId) target = FirstOtherActiveCapture();
+                    if (target != null) { SetDefault(target); Log("enforce: default mic -> local"); }
+                }
+            }
+        }
     }
 
     static void Manual(string st)
@@ -519,6 +685,9 @@ public static class Program
         Say("endpoint id : " + (hsId.Length > 0 ? hsId : "(not found)"));
         Say("endpoint vis: " + HsDeviceState());
         Say("default id  : " + (DefaultId() ?? "(none)"));
+        Say("mic id      : " + (micId.Length > 0 ? micId : "(not found)"));
+        Say("mic vis     : " + MicDeviceState());
+        Say("default mic : " + (DefaultMicId() ?? "(none)"));
 
         if (hidPath.Length > 0)
         {
