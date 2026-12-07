@@ -46,12 +46,14 @@ public static class Program
     const int IdleReopenSec   = 120;   // reopen the handle if nothing arrives for this long (covers a stale handle opened during logon)
     const int DriverCheckSec  = 15;
     const int ConfirmReads    = 2;    // a state must be read twice in a row before it is applied
+    const int EnforceEverySec = 5;    // idempotent correction at most this often (ApplyState handles changes)
 
     static DateTime lastFrameUtc = DateTime.UtcNow;
     static DateTime lastDriverCheck = DateTime.MinValue;
     static bool driverRunning = false;
     static string pendingState = "";
     static int pendingCount = 0;
+    static DateTime lastEnforceUtc = DateTime.MinValue;
 
     static string applied = "";
     static string curState = "";
@@ -220,6 +222,23 @@ public static class Program
             }
         }
         catch { return -1; }
+    }
+
+    static bool IsActiveRender(string id)
+    {
+        string guid = GuidOfId(id);
+        if (guid == null) return false;
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var k = baseKey.OpenSubKey(RenderKey + "\\" + guid))
+            {
+                if (k == null) return false;
+                object v = k.GetValue("DeviceState");
+                return v != null && Convert.ToInt32(v) == 1;
+            }
+        }
+        catch { return false; }
     }
 
     static string FirstOtherActive()
@@ -486,6 +505,13 @@ public static class Program
         return CaptureStateByGuid(micGuid);
     }
 
+    static bool SameDevice(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        string ga = GuidOfId(a), gb = GuidOfId(b);
+        return ga != null && gb != null && string.Equals(ga, gb, StringComparison.OrdinalIgnoreCase);
+    }
+
     static string GuidOfId(string id)
     {
         if (string.IsNullOrEmpty(id)) return null;
@@ -538,11 +564,15 @@ public static class Program
 
         if (st == "inuse")
         {
+            // remember the device we are taking over from, BEFORE showing the headset: showing a
+            // previously hidden endpoint can make Windows restore it as the default on its own,
+            // which used to wipe the value we wanted to store
             string cur = DefaultId();
-            if (cur != null && cur != hsId)
+            if (cur != null && !SameDevice(cur, hsId))
             {
                 prevDefault = cur;
                 try { File.WriteAllText(PrevPath, cur, Encoding.ASCII); } catch { }
+                Log(tag + "audio: remember external = " + cur);
             }
             int hr = Show(hsId);
             Thread.Sleep(250);
@@ -568,7 +598,7 @@ public static class Program
             int hr = Hide(hsId);
             Thread.Sleep(250);
             string target = prevDefault;
-            if (string.IsNullOrEmpty(target) || target == hsId) target = FirstOtherActive();
+            if (string.IsNullOrEmpty(target) || SameDevice(target, hsId) || !IsActiveRender(target)) target = FirstOtherActive();
             if (target != null) SetDefault(target);
             Log(tag + "audio: EXTERNAL (Hide hr=" + hr + " -> " + (target ?? "none") + ")");
 
@@ -593,6 +623,12 @@ public static class Program
 
     static void Enforce(string st)
     {
+        // Throttle: if the OS refuses to apply a change (for example when the headset is docked and
+        // a manual override asks for it anyway) the loop would otherwise retry every iteration and
+        // flood the log. Real state changes go through ApplyState, so this delay costs nothing.
+        if ((DateTime.UtcNow - lastEnforceUtc).TotalSeconds < EnforceEverySec) return;
+        lastEnforceUtc = DateTime.UtcNow;
+
         int devState = HsDeviceState();
         string cur = DefaultId();
 
@@ -600,14 +636,27 @@ public static class Program
         {
             if (devState != 1)
             {
+                // read the current default first: showing the endpoint makes Windows restore it
+                // as the default, after which the previous device is no longer visible here
+                if (cur != null && !SameDevice(cur, hsId))
+                {
+                    prevDefault = cur;
+                    try { File.WriteAllText(PrevPath, cur, Encoding.ASCII); } catch { }
+                    Log("enforce: remember external = " + cur);
+                }
                 Show(hsId);
                 Log("enforce: show headset");
                 Thread.Sleep(200);
                 cur = DefaultId();
             }
-            if (cur != hsId)
+            if (!SameDevice(cur, hsId))
             {
-                if (cur != null) { prevDefault = cur; try { File.WriteAllText(PrevPath, cur, Encoding.ASCII); } catch { } }
+                if (cur != null && !SameDevice(cur, hsId))
+                {
+                    prevDefault = cur;
+                    try { File.WriteAllText(PrevPath, cur, Encoding.ASCII); } catch { }
+                    Log("enforce: remember external = " + cur);
+                }
                 SetDefault(hsId);
                 Log("enforce: default -> headset");
             }
@@ -624,7 +673,7 @@ public static class Program
             if (cur == hsId)
             {
                 string target = prevDefault;
-                if (string.IsNullOrEmpty(target) || target == hsId) target = FirstOtherActive();
+                if (string.IsNullOrEmpty(target) || SameDevice(target, hsId) || !IsActiveRender(target)) target = FirstOtherActive();
                 if (target != null) { SetDefault(target); Log("enforce: default -> external"); }
             }
         }
